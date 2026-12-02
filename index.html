@@ -1100,7 +1100,7 @@
       <span class="btn-label">INTENT LETTER</span>
     </button>
   </div>
-  <div class="side-note-wrap" id="loaNote"><svg class="side-arrow" viewBox="0 0 36 56" aria-hidden="true"><path d="M18 2 L35 22 H25 V54 H11 V22 H1 Z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><div class="side-note" role="note">Draft and print your letter via the Intent Letter Form. Note that progress will be lost upon refreshing the page.</div></div>
+  <div class="side-note-wrap" id="loaNote"><svg class="side-arrow" viewBox="0 0 36 56" aria-hidden="true"><path d="M18 2 L35 22 H25 V54 H11 V22 H1 Z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><div class="side-note" role="note">Draft and print your letter via the Intent Letter Form.</div></div>
   <div class="btn-bar" id="pagesBar" role="toolbar" aria-label="Letter pages" hidden>
     <div class="page-count" id="pageCount">1 PAGE</div>
   </div>
@@ -2578,5 +2578,153 @@
   histRecord('init');
 </script>
 
+<script>
+/* ===== Autosave: kept on refresh, erased when the tab is closed (sessionStorage) ===== */
+(function () {
+  const KEY_F = 'shiftForm.v1.fields';
+  const KEY_I = 'shiftForm.v1.images';
+  let imagesReady = false, restoring = true, timer = null;
+
+  const store = {
+    get(k) { try { return JSON.parse(sessionStorage.getItem(k) || 'null'); } catch (e) { return null; } },
+    set(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+  };
+
+  const inputsOf = (sel) => Array.from(document.querySelectorAll(sel))
+    .filter((el) => el.type !== 'hidden' && el.type !== 'file' && !el.readOnly);
+  // the whole sheet, so the "Shifting Course / Transferring School" checkboxes above the form are included
+  const formInputs = () => inputsOf('#paperLoa input');
+  const letterInputs = () => inputsOf('#wrapLetter input');
+  const fsVal = document.getElementById('fsVal');
+  const COURSE_DDS = ['origCourseDD', 'newCourseDD'];
+  const ddText = (id) => document.querySelector('#' + id + ' .dd-text').textContent;
+
+  function bodyHtml() {
+    const clones = letterPages().map((p) => pageField(p).cloneNode(true));
+    for (let k = 1; k < clones.length; k++) joinBoundary(clones[0], clones[k]);
+    clones[0].querySelectorAll('[data-cont]').forEach((el) => el.removeAttribute('data-cont'));
+    clones[0].querySelectorAll('[data-mk]').forEach((el) => el.remove());
+    return clones[0].innerHTML;
+  }
+
+  function saveFields() {
+    const val = (el) => el.type === 'checkbox' ? el.checked : el.value;
+    store.set(KEY_F, {
+      tab: wrapLetter.hidden ? 'loa' : 'letter',
+      form: formInputs().map(val),
+      courses: COURSE_DDS.map(ddText),
+      letterInputs: letterInputs().map(val),
+      lf: lfList().map((f) => f.textContent),
+      program: window.getProgram ? window.getProgram() : '',
+      body: bodyHtml(),
+      spacing: letterSpacing || '',
+      fontSize: parseInt(fsVal.textContent, 10) || 11
+    });
+  }
+
+  function saveImages() {
+    const list = [];
+    const grab = (paperEl, sheet) => {
+      paperEl.querySelectorAll(':scope > .floating-img-wrapper').forEach((w) => {
+        const img = w.querySelector('.img-clip img');
+        if (!img) return;
+        list.push({
+          sheet, src: img.src,
+          left: w.style.left, top: w.style.top, width: w.style.width, height: w.style.height,
+          crop: w._crop || { l: 0, r: 0, t: 0, b: 0 }, rot: w.dataset.rot || '0'
+        });
+      });
+    };
+    grab(document.getElementById('paperLoa'), 'loa');
+    letterPages().forEach((p, i) => grab(p, i));
+    store.set(KEY_I, list);
+  }
+
+  function save() {
+    if (restoring) return;
+    saveFields();
+    if (imagesReady) saveImages();
+  }
+  function schedule() { clearTimeout(timer); timer = setTimeout(save, 350); }
+
+  function restoreCourse(id, text) {
+    if (!text) return;
+    const dd = document.getElementById(id), btn = dd.querySelector('.dd-btn');
+    btn.click();
+    const opt = Array.from(dd.querySelectorAll('.dd-opt')).find((o) => o.firstElementChild.textContent === text);
+    if (opt) opt.click(); else btn.click();
+  }
+
+  function restore() {
+    const s = store.get(KEY_F);
+    if (s) {
+      const setAll = (list, saved) => list.forEach((el, i) => {
+        if (i >= saved.length) return;
+        if (el.type === 'checkbox') el.checked = !!saved[i]; else el.value = saved[i];
+      });
+
+      // Shifting / Transferring form
+      setAll(formInputs(), s.form || []);
+      COURSE_DDS.forEach((id, i) => restoreCourse(id, (s.courses || [])[i]));
+
+      // Intent letter (it must be on screen to be measured and paginated)
+      showForm('letter');
+      const up = document.getElementById('fsUp'), down = document.getElementById('fsDown');
+      for (let n = (s.fontSize || 11) - 11, k = Math.abs(n); k > 0; k--) (n > 0 ? up : down).click();
+      setAll(letterInputs(), s.letterInputs || []);
+      lfList().forEach((f, i) => { f.textContent = (s.lf || [])[i] || ''; if (!f.textContent) f.innerHTML = ''; });
+      if (s.program) window.setProgram(s.program);
+      if (s.spacing) setLetterSpacing(s.spacing);
+      if (s.body) { pageField(letterPages()[0]).innerHTML = s.body; }
+      reflowLetter();
+    }
+
+    // Pictures and signatures
+    const imgs = store.get(KEY_I) || [];
+    let pending = imgs.length;
+    const done = () => { if (--pending <= 0) imagesReady = true; };
+    if (!pending) imagesReady = true;
+    imgs.forEach((d) => {
+      let host;
+      if (d.sheet === 'loa') host = document.getElementById('paperLoa');
+      else { while (letterPages().length <= d.sheet) createPage(); host = letterPages()[d.sheet]; }
+      createMovableImage(d.src, 0, 0, host);
+      const w = host.lastElementChild;
+      w.classList.remove('selected');
+      const img = w.querySelector('.img-clip img');
+      img.addEventListener('load', () => {
+        w.style.width = d.width; w.style.height = d.height;
+        w.style.left = d.left; w.style.top = d.top;
+        w._crop = d.crop; applyCrop(w);
+        w.dataset.rot = d.rot; w.style.setProperty('--rot', d.rot + 'deg');
+        done();
+      });
+      img.addEventListener('error', done);
+    });
+    setTimeout(() => { imagesReady = true; }, 4000);   // safety net
+
+    // Back to the tab that was open
+    showForm(s && s.tab === 'letter' ? 'letter' : 'loa');
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    window.scrollTo(0, 0);
+
+    // Fresh undo history that starts from the restored letter
+    hist.list = []; hist.i = -1; hist.kind = '';
+    histRecord('init');
+    requestAnimationFrame(fitToScreen);
+    restoring = false;
+  }
+
+  restore();
+  window.addEventListener('load', () => { if (!wrapLetter.hidden) reflowIfNeeded(); });
+
+  ['input', 'change', 'click', 'keyup', 'pointerup'].forEach((ev) => document.addEventListener(ev, schedule, true));
+  new MutationObserver(schedule).observe(document.querySelector('.workspace'),
+    { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'data-rot'] });
+  window.addEventListener('pagehide', save);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+})();
+</script>
+  
 </body>
 </html>
